@@ -53,6 +53,61 @@ SCALAR_CURRENT = 6.061
 
 # Powerboard monitoring
 
+class SuperHATMonitor:
+    SHUNT_OHMS = 0.04
+    RAILS = {"5V": 1, "12V": 2, "3V3": 3}
+
+    def __init__(self):
+        self.bus = None
+        self.last_attempt = -float("inf")
+        self.error = None
+
+    def _read_register(self, register):
+        data = self.bus.read_i2c_block_data(SUPERHAT_SENSOR_ADDRESS, register, 2)
+        return int.from_bytes(bytes(data), "big", signed=True) >> 3
+
+    def read(self):
+        readings = {rail: (None, None, None) for rail in self.RAILS}
+        try:
+            if self.bus is None:
+                now = time.monotonic()
+                if now - self.last_attempt < 3.0:
+                    return readings
+                self.last_attempt = now
+                self.bus = SMBus(SUPERHAT_I2C_BUS)
+                # Enable all channels, 4-sample averaging, continuous bus/shunt.
+                self.bus.write_i2c_block_data(SUPERHAT_SENSOR_ADDRESS, 0x00, [0x73, 0x27])
+                time.sleep(0.035)
+            for rail, channel in self.RAILS.items():
+                shunt = self._read_register(2 * channel - 1) * 40e-6
+                upstream = self._read_register(2 * channel) * 0.008
+                current = -shunt / self.SHUNT_OHMS
+                voltage = upstream + shunt  # IN+ is the protected rail.
+                readings[rail] = (voltage, current, voltage * current)
+            self.error = None
+        except (OSError, ValueError) as exc:
+            self.error = str(exc)
+            self.close()
+            self.last_attempt = time.monotonic()
+        return readings
+
+    def close(self):
+        if self.bus is not None:
+            try:
+                self.bus.close()
+            finally:
+                self.bus = None
+
+    def status(self):
+        return "CONNECTED" if self.bus is not None else f"OFFLINE: {self.error or 'retrying'}"
+
+
+def format_rail(label, reading):
+    v, i, p = reading
+    return (f"{label:5} : {format_reading(v)} V  "
+            f"{format_reading(i)} A  {format_reading(p)} W")
+
+
 class PowerBoardMonitor:
     RETRY_INTERVAL = 3.0  # Seconds between reconnect attempts
 
@@ -268,10 +323,12 @@ def draw_screen(
     stdscr,
     hw,
     powerboard,
+    superhat,
     leak_enabled
 ):
 
     stdscr.erase()
+    hat_readings = superhat.read()
 
 
     voltage_error = None
@@ -334,9 +391,10 @@ def draw_screen(
 
         "",
 
-        f"3.3V Bus : SuperHAT sensing not configured",
-        f"5V Bus   : SuperHAT sensing not configured",
-        f"12V Bus  : SuperHAT sensing not configured",
+        format_rail("3.3V", hat_readings["3V3"]),
+        format_rail("5V", hat_readings["5V"]),
+        format_rail("12V", hat_readings["12V"]),
+        f"INA3221: {superhat.status()}",
 
         "",
 
@@ -466,6 +524,7 @@ def main(stdscr):
     # Initialize PowerBoard
 
     powerboard = PowerBoardMonitor()
+    superhat = SuperHATMonitor()
 
     leak_enabled = True
 
@@ -479,6 +538,7 @@ def main(stdscr):
                 stdscr,
                 hw,
                 powerboard,
+                superhat,
                 leak_enabled
             )
 
@@ -596,6 +656,7 @@ def main(stdscr):
     finally:
 
         reset_outputs(hw)
+        superhat.close()
         powerboard.close()
 
         for device in hw.values():
