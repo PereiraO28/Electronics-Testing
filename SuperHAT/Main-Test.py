@@ -5,8 +5,7 @@ import time
 from gpiozero import DigitalInputDevice, DigitalOutputDevice, PWMOutputDevice
 
 # I2C / ADS1015
-import board
-import busio
+from adafruit_extended_bus import ExtendedI2C
 from adafruit_ads1x15 import ADS1015, AnalogIn, ads1x15
 
 #PMBus on MPQ Murata power converters
@@ -14,19 +13,28 @@ from smbus2 import SMBus
 
 # GPIO
 
-LEAK_GPIO = 26
+LEAK_GPIO = 27
 
 DRV_IN1 = 9
 DRV_IN2 = 10
 
-PWM1_GPIO = 13
-PWM2_GPIO = 12
+PWM1_GPIO = 18
+PWM2_GPIO = 13
 
 MOSFET1_GPIO = 16
 MOSFET2_GPIO = 11
-MOSFET3_GPIO = 18
+MOSFET3_GPIO = 26
 MOSFET4_GPIO = 19
 
+
+# I2C directory (Linux bus numbers)
+SUPERHAT_I2C_BUS = 1
+POWERBOARD_I2C_BUS = 3
+SUPERHAT_SENSOR_ADDRESS = 0x40
+DEPTH_SENSOR_ADDRESS = 0x76
+LEFT_MPQ_ADDRESS = 0x6B
+RIGHT_MPQ_ADDRESS = 0x6A
+PCA9685_ADDRESS = 0x5C
 
 # ADS
 
@@ -57,7 +65,7 @@ class PowerBoardMonitor:
         self.last_attempt = {addr: -float("inf") for addr in self.channels}
         self.errors = {}
         try:
-            self.i2c = busio.I2C(board.SCL, board.SDA)
+            self.i2c = ExtendedI2C(POWERBOARD_I2C_BUS)
         except (OSError, RuntimeError, ValueError) as exc:
             self.errors["bus"] = str(exc)
 
@@ -70,7 +78,7 @@ class PowerBoardMonitor:
         self.last_attempt[address] = now
         if self.i2c is None:
             try:
-                self.i2c = busio.I2C(board.SCL, board.SDA)
+                self.i2c = ExtendedI2C(POWERBOARD_I2C_BUS)
                 self.errors.pop("bus", None)
             except (OSError, RuntimeError, ValueError) as exc:
                 self.errors["bus"] = str(exc)
@@ -151,15 +159,15 @@ def setup_hardware():
     motor_in1 = DigitalOutputDevice(DRV_IN1)
     motor_in2 = DigitalOutputDevice(DRV_IN2)
 
-    # PWM
+    # Standard RC servo test: 50 Hz, 1.5 ms pulse when enabled.
     pwm1 = PWMOutputDevice(
         PWM1_GPIO,
-        frequency=1000
+        frequency=50
     )
 
     pwm2 = PWMOutputDevice(
         PWM2_GPIO,
-        frequency=1000
+        frequency=50
     )
 
     # MOSFETs
@@ -326,7 +334,7 @@ def draw_screen(
 
         "",
 
-        f"3.3V Bus : {format_reading(voltages['3V3'], 3, 7)} V",
+        f"3.3V Bus : SuperHAT sensing not configured",
         f"5V Bus   : SuperHAT sensing not configured",
         f"12V Bus  : SuperHAT sensing not configured",
 
@@ -379,12 +387,12 @@ def draw_screen(
 
         "",
 
-        '(Toggle PWM1 with "d")',
+        '(Toggle left servo signal (PWM1) with "d")',
         f"PWM1 Status: {on_off(hw['pwm1'].value > 0)}",
 
         "",
 
-        '(Toggle PWM2 with "f")',
+        '(Toggle right servo signal (PWM2) with "f")',
         f"PWM2 Status: {on_off(hw['pwm2'].value > 0)}",
 
         "",
@@ -432,7 +440,7 @@ def draw_screen(
             current_error,
         ]
 
-    lines += ["", "I2C ADC Status:"]
+    lines += ["", f"I2C ADC Status (bus {POWERBOARD_I2C_BUS}):"]
     for address in (VOLTAGE_ADC_ADDRESS, LEFT_THRUSTER_ADC_ADDRESS,
                     RIGHT_THRUSTER_ADC_ADDRESS):
         state = "CONNECTED" if powerboard.channels[address] is not None else "N/A (offline)"
@@ -520,8 +528,8 @@ def main(stdscr):
 
                 else:
 
-                    hw["motor_in1"].on()
                     hw["motor_in2"].off()
+                    hw["motor_in1"].on()
 
 
             elif key == "s":
@@ -551,7 +559,7 @@ def main(stdscr):
 
                 else:
 
-                    hw["pwm1"].value = 1.0
+                    hw["pwm1"].value = 0.075
 
             # PWM 2
 
@@ -563,7 +571,7 @@ def main(stdscr):
 
                 else:
 
-                    hw["pwm2"].value = 1.0
+                    hw["pwm2"].value = 0.075
 
             # MOSFETS
 
